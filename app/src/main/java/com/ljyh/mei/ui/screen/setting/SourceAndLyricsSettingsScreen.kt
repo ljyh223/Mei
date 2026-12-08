@@ -32,13 +32,12 @@ import com.ljyh.mei.ui.component.glass.MeiLargeTitle
 import com.ljyh.mei.ui.component.glass.MeiPinnedPage
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.screen.Screen
-import com.ljyh.mei.ui.screen.setting.component.AudioSourceModePreference
+import com.ljyh.mei.playback.source.rememberSourcePriority
 import com.ljyh.mei.ui.screen.setting.component.EditTextPreference
 import com.ljyh.mei.ui.screen.setting.component.ListPreference
 import com.ljyh.mei.ui.screen.setting.component.PreferenceEntry
 import com.ljyh.mei.ui.screen.setting.component.PreferenceSection
-import com.ljyh.mei.utils.preferences.AudioSourceMode
-import com.ljyh.mei.utils.preferences.AudioSourceModeKey
+import com.ljyh.mei.ui.screen.setting.component.SourcePriorityPreference
 import com.ljyh.mei.utils.preferences.rememberEnumPreference
 import com.ljyh.mei.utils.preferences.rememberPreference
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -53,8 +52,14 @@ fun SourceAndLyricsSettingsScreen() {
         Column(Modifier.fillMaxSize().verticalScroll(LocalMeiPageScroll.current!!).padding(paddingValues)) {
             MeiLargeTitle("音源与平台歌词")
             PreferenceSection("其他音源与歌词") {
-                val (audioSourceMode, onAudioSourceModeChange) = rememberEnumPreference(AudioSourceModeKey, AudioSourceMode.Lx)
-                AudioSourceModePreference(audioSourceMode, onAudioSourceModeChange)
+                val (sourcePriority, onSourcePriorityChange) = rememberSourcePriority()
+                Text(
+                    text = "备用音源顺序",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, top = 12.dp),
+                )
+                SourcePriorityPreference(sourcePriority, onSourcePriorityChange)
                 PreferenceEntry(
                     title = { Text("LX 自定义音源") },
                     description = "管理脚本与优先级",
