@@ -14,7 +14,11 @@ class LxSourceResolver @Inject constructor(
     private val catalog: LxCatalog,
     private val probe: AudioUrlProbe,
 ) {
-    suspend fun resolve(target: MusicTrack, quality: String, excluded: Set<String>): LxAudio? = coroutineScope {
+    /**
+     * [allowedTypes] are the quality steps the chain permits, highest first; the resolver never
+     * widens that list, so a strict request cannot come back at a lower step.
+     */
+    suspend fun resolve(target: MusicTrack, allowedTypes: List<String>, excluded: Set<String>): LxAudio? = coroutineScope {
         // Searches are shared across scripts in this resolution, not repeated per script.
         val searches = mutableMapOf<String, Deferred<List<LxCandidate>>>()
         val lock = Mutex()
@@ -38,7 +42,7 @@ class LxSourceResolver @Inject constructor(
                         firstUsable(sources.keys.filter { it != "local" }.sortedBy { if (it == "wy") 0 else 1 }, timeoutMs = 13_000) platform@ { source ->
                             for (candidate in search(source)) {
                                 val capability = sources.getValue(source)
-                                val qualities = PreviewPolicy.qualities(quality, capability.qualitys)
+                                val qualities = PreviewPolicy.qualities(allowedTypes, capability.qualitys)
                                     .filter { source != "kg" || candidate.musicInfo["_types"]?.let { types -> it in types.jsonObject } == true }
                                 for (type in qualities) {
                                     val identity = "${script.id}|$source|${candidate.musicInfo.string("songmid")}|$type"

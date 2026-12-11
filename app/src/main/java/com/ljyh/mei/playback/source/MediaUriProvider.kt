@@ -1,29 +1,22 @@
 package com.ljyh.mei.playback.source
 
 import android.net.Uri
-import android.content.Context
 import androidx.core.net.toUri
-import com.ljyh.mei.data.model.api.GetSongUrlV1
 import com.ljyh.mei.data.model.api.GetSongDetails
 import com.ljyh.mei.data.network.api.ApiService
 import com.ljyh.mei.di.repository.SongRepository
-import com.ljyh.mei.playback.source.lx.*
+import com.ljyh.mei.playback.source.lx.LxScriptStore
+import com.ljyh.mei.playback.source.lx.SourceRecoveryPolicy
 import com.ljyh.mei.playback.source.musicfree.MusicFreeStore
 import com.ljyh.mei.playback.source.musicfree.musicFreePlaybackQuality
-import com.ljyh.mei.utils.preferences.AudioSourceMode
-import com.ljyh.mei.utils.preferences.audioSourceMode
-import com.ljyh.mei.utils.preferences.dataStore
-import com.ljyh.unblockneteasemusic.unblock.UnblockResolver
 import com.ljyh.unblockneteasemusic.model.MusicAlbum
 import com.ljyh.unblockneteasemusic.model.MusicArtist
 import com.ljyh.unblockneteasemusic.model.MusicTrack
 import com.ljyh.unblockneteasemusic.model.TrackId
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
@@ -33,23 +26,38 @@ import javax.inject.Singleton
 
 class SourceNotFoundException(message: String) : IOException(message)
 data class ResolvedMediaUri(val uri: Uri, val cacheKey: String, val headers: Map<String, String> = emptyMap())
-data class PlaybackSourceInfo(val name: String, val quality: String?, val isNetease: Boolean = false)
+
+/**
+ * What the player screen shows. [declaredTier] is what the source claimed; [actualTier] is what the
+ * decoder really produced, and the label must follow the latter so a 128 kbit/s MP3 served for a
+ * lossless request never reads "无损".
+ */
+data class PlaybackSourceInfo(
+    val name: String,
+    val quality: String?,
+    val isNetease: Boolean = false,
+    val declaredTier: QualityTier? = null,
+    val actualTier: QualityTier? = null,
+) {
+    val tier: QualityTier? get() = actualTier ?: declaredTier
+}
 
 @Singleton
 class MediaUriProvider @Inject constructor(
-    @param:ApplicationContext private val context: Context,
     private val apiService: ApiService,
     private val songRepository: SongRepository,
-    private val lxSources: LxSourceResolver,
     private val scriptStore: LxScriptStore,
-    private val probe: AudioUrlProbe,
-    private val unblockResolver: UnblockResolver,
     private val musicFree: MusicFreeStore,
+    private val priorityResolver: PrioritySourceResolver,
+    private val priorityConfig: SourcePriorityConfigStore,
 ) {
     private data class CachedUrl(
         val url: String, val expiresAtMs: Long, val playbackCacheKey: String,
         val identity: String, val source: PlaybackSourceInfo, val recoveryKey: String,
         val headers: Map<String, String> = emptyMap(),
+        val entry: SourceEntry = SourceEntry.NetEase,
+        /** NetEase precedes [entry] in the chain, so a failure here means it was already asked. */
+        val neteaseTriedFirst: Boolean = false,
     )
     private val urlCache = ConcurrentHashMap<String, CachedUrl>()
     private val lastResolved = ConcurrentHashMap<String, CachedUrl>()
@@ -83,16 +91,22 @@ class MediaUriProvider @Inject constructor(
             val plugin = musicFree.snapshot().firstOrNull { it.id == track.pluginId }
             return selected(mediaId, CachedUrl(
                 audio.url, System.currentTimeMillis() + 60_000, baseKey, "musicfree",
-                PlaybackSourceInfo("MusicFree · ${plugin?.name.orEmpty()}", musicFreePlaybackQuality(audio.quality)),
+                PlaybackSourceInfo(
+                    "MusicFree · ${plugin?.name.orEmpty()}",
+                    musicFreePlaybackQuality(audio.quality),
+                    declaredTier = QualityTier.fromLx(audio.quality),
+                ),
                 "musicfree|$mediaId", audio.headers,
             ), recordPlayback)
         }
-        val mode = context.dataStore.data.first().audioSourceMode()
-        // Only LX reads script state; changing mode cannot reuse another resolver's URL.
-        val scripts = if (mode == AudioSourceMode.Lx) scriptStore.snapshot() else emptyList()
+        val chain = priorityConfig.priority().chain
+        // Only a chain containing the LX node reads script state; changing it invalidates this URL.
+        val scripts = if (SourceEntry.LxGroup in chain) scriptStore.snapshot() else emptyList()
         val revision = scripts.joinToString { "${it.id}:${it.enabled}" }.hashCode()
-        val lookupKey = "$baseKey|${mode.name}|$revision"
-        val recoveryKey = mode.recoveryKey(mediaId)
+        val signature = chain.joinToString(",") { it.name }
+        val lookupKey = "$baseKey|$signature|$revision"
+        // Exclusions and the refresh counter belong to one chain order, exactly like the old mode.
+        val recoveryKey = "$mediaId|$signature"
         fun cached(): ResolvedMediaUri? = urlCache[lookupKey]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let {
             selected(mediaId, it, recordPlayback)
         }
@@ -101,49 +115,31 @@ class MediaUriProvider @Inject constructor(
             cached()?.let { return@withLock it }
             val (skipNetease, excluded) = recovery.snapshot(recoveryKey)
             try {
-                if (!skipNetease) {
-                    val response = apiService.getSongUrlV1(GetSongUrlV1(ids = "[$mediaId]", level = quality))
-                    val data = response.data.firstOrNull { it.id.toString() == mediaId } ?: response.data.firstOrNull()
-                    val url = data?.url?.takeIf { it.isNotBlank() }
-                    if (url != null && data.freeTrialInfo == null) {
-                        val duration = data.time?.takeIf { it > 0 } ?: probe.durationMs(url)
-                        if (duration != null && !PreviewPolicy.isPreview(duration)) {
-                            val resolved = CachedUrl(url, System.currentTimeMillis() + 10 * 60_000, baseKey,
-                                "netease", PlaybackSourceInfo("网易云", data.level, isNetease = true), recoveryKey)
-                            urlCache[lookupKey] = resolved
-                            return@withLock selected(mediaId, resolved, recordPlayback)
-                        }
-                    }
-                }
-                if (mode == AudioSourceMode.Off) throw SourceNotFoundException("网易云暂无可播放的完整音频，备用音源已关闭")
-                val target = target(mediaId) ?: throw SourceNotFoundException("歌曲信息不可用")
-                val resolved = mode.resolveAlternative(
-                    lx = {
-                        lxSources.resolve(target, quality, excluded)?.let { audio ->
-                            val name = scripts.firstOrNull { it.id == audio.scriptId }?.name ?: "自定义音源"
-                            CachedUrl(audio.url, System.currentTimeMillis() + 2 * 60_000,
-                                "$baseKey|lx:${audio.identity}", audio.identity,
-                                PlaybackSourceInfo("$name · ${sourceDisplayName(audio.source)}", audio.quality), recoveryKey)
-                        }
-                    },
-                    unblock = {
-                        withTimeoutOrNull(15_000) {
-                            unblockResolver.resolve(target) { candidate ->
-                                val identity = "legacy|${candidate.track.id.source}|${candidate.track.id.value}"
-                                if (identity in excluded) false else {
-                                    val duration = probe.durationMs(candidate.url)
-                                    duration != null && !PreviewPolicy.isPreview(duration) &&
-                                        (target.durationMs <= 0 || kotlin.math.abs(target.durationMs - duration) <= 15_000)
-                                }
-                            }
-                        }?.let { audio ->
-                            val identity = "legacy|${audio.track.id.source}|${audio.track.id.value}"
-                            CachedUrl(audio.url, System.currentTimeMillis() + 2 * 60_000,
-                                "$baseKey|$identity", identity,
-                                PlaybackSourceInfo("解灰 · ${sourceDisplayName(audio.track.id.source)}", null), recoveryKey)
-                        }
-                    },
-                ) ?: throw SourceNotFoundException("${mode.label}未找到可播放的完整音频")
+                val request = SourceRequest(
+                    mediaId = mediaId,
+                    requestedQuality = quality,
+                    excluded = excluded,
+                    target = memoizedTarget(mediaId),
+                    skip = if (skipNetease) setOf(SourceEntry.NetEase) else emptySet(),
+                    tier = QualityTier.fromRequested(quality),
+                    acceptedTiers = QualityTier.descendingTo(QualityTier.fromRequested(quality)),
+                    strictQuality = false,
+                )
+                val candidate = priorityResolver.resolve(request) ?: throw SourceNotFoundException(
+                    if (chain == listOf(SourceEntry.NetEase)) "网易云暂无可播放的完整音频，备用音源已关闭"
+                    else "音源链未找到可播放的完整音频"
+                )
+                val resolved = CachedUrl(
+                    url = candidate.url,
+                    expiresAtMs = System.currentTimeMillis() + candidate.ttlMs,
+                    playbackCacheKey = baseKey + candidate.cacheKeySuffix,
+                    identity = candidate.identity,
+                    source = candidate.source,
+                    recoveryKey = recoveryKey,
+                    headers = candidate.headers,
+                    entry = candidate.entry,
+                    neteaseTriedFirst = chain.indexOf(SourceEntry.NetEase) < chain.indexOf(candidate.entry),
+                )
                 urlCache[lookupKey] = resolved
                 selected(mediaId, resolved, recordPlayback)
             } catch (c: CancellationException) { throw c }
@@ -174,7 +170,8 @@ class MediaUriProvider @Inject constructor(
     fun recoverAfterError(mediaId: String): Boolean {
         val previous = lastResolved.remove(mediaId) ?: return false
         invalidateRemoteUrl(mediaId)
-        return recovery.failed(previous.recoveryKey, previous.identity)
+        // Skip NetEase on the next attempt only when it was already asked and could not play.
+        return recovery.failed(previous.recoveryKey, previous.identity, previous.neteaseTriedFirst)
     }
 
     fun invalidateRemoteUrl(mediaId: String) {
@@ -182,10 +179,64 @@ class MediaUriProvider @Inject constructor(
         musicFree.invalidate(mediaId)
     }
 
+    /**
+     * Called once the player has actually decoded the stream: from that moment the quality label
+     * describes the audio instead of the source's claim.
+     */
+    fun updateActualTier(mediaId: String, tier: QualityTier?) {
+        if (tier == null) return
+        _sourceInfo.update { map ->
+            val info = map[mediaId] ?: return@update map
+            if (info.actualTier == tier) map else map + (mediaId to info.copy(actualTier = tier))
+        }
+        lastResolved[mediaId]?.let { cached ->
+            if (cached.source.actualTier != tier) {
+                lastResolved[mediaId] = cached.copy(source = cached.source.copy(actualTier = tier))
+            }
+        }
+    }
+
+    /**
+     * Downloads bypass the playback cache but use the same chain. The requested step is strict: a
+     * node that cannot deliver it is skipped instead of silently handing back something smaller.
+     */
+    suspend fun resolveForDownload(mediaId: String, tier: QualityTier): SourceCandidate? {
+        val request = SourceRequest(
+            mediaId = mediaId,
+            requestedQuality = tier.neteaseLevel,
+            excluded = emptySet(),
+            target = memoizedTarget(mediaId),
+            tier = tier,
+            acceptedTiers = listOf(tier),
+            strictQuality = true,
+        )
+        return try {
+            priorityResolver.resolve(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Timber.tag("AudioSource").w("Download resolution failed: id=%s type=%s", mediaId, error.javaClass.simpleName)
+            null
+        }
+    }
+
     suspend fun externalDetails(ids: List<String>): List<com.ljyh.mei.data.model.domain.MediaMetadata> =
         ids.mapNotNull { musicFree.trackFor(it)?.metadata() }
 
     internal fun retainMusicFreeQueue(ids: Collection<String>) = musicFree.retainQueuedTracks(ids)
+
+    /** Both the LX group and unblocking need the same track metadata; the chain asks at most once. */
+    private fun memoizedTarget(mediaId: String): suspend () -> MusicTrack? {
+        var cached: MusicTrack? = null
+        var loaded = false
+        return {
+            if (!loaded) {
+                cached = target(mediaId)
+                loaded = true
+            }
+            cached
+        }
+    }
 
     private suspend fun target(mediaId: String): MusicTrack? {
         val song = apiService.getSongDetail(GetSongDetails(mediaId)).songs.firstOrNull { it.id.toString() == mediaId } ?: return null

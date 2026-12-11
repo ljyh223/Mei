@@ -20,6 +20,7 @@ import android.widget.Toast
 import androidx.datastore.preferences.core.edit
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Tracks
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -102,6 +103,7 @@ import com.ljyh.mei.playback.queue.PlaybackQueueSnapshotCodec
 import com.ljyh.mei.playback.queue.QueueSource
 import com.ljyh.mei.playback.sleep.SleepDetectionController
 import com.ljyh.mei.playback.sleep.SleepTimer
+import com.ljyh.mei.playback.source.AudioFormatTier
 import com.ljyh.mei.playback.source.CacheManager
 import com.ljyh.mei.playback.source.CacheManager.getCacheDataSourceFactory
 import com.ljyh.mei.playback.source.CacheManager.isContentFullyCached
@@ -293,6 +295,19 @@ class MusicService : MediaLibraryService(),
                             }
                         }
                     }
+
+                    /** The decoded format is the only trustworthy quality signal for the label. */
+                    override fun onTracksChanged(tracks: Tracks) {
+                        val mediaId = player.currentMediaItem?.mediaId ?: return
+                        val format = tracks.groups
+                            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+                            ?.getTrackFormat(0)
+                        mediaUriProvider.updateActualTier(
+                            mediaId,
+                            AudioFormatTier.of(format?.sampleMimeType, format?.sampleRate, format?.bitrate),
+                        )
+                    }
+
                     override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                         scope.launch {
                             context.dataStore.edit { preferences ->
