@@ -18,6 +18,11 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.ljyh.mei.MainActivity
 import com.ljyh.mei.R
+import com.ljyh.mei.constants.DownloadQuality
+import com.ljyh.mei.constants.DownloadQualityKey
+import com.ljyh.mei.playback.source.MediaUriProvider
+import com.ljyh.mei.playback.source.QualityTier
+import com.ljyh.mei.utils.preferences.dataStore
 import com.ljyh.mei.data.model.room.DownloadTask
 import com.ljyh.mei.data.model.room.DownloadStatus
 import com.ljyh.mei.data.model.room.Song
@@ -51,6 +56,7 @@ import java.util.concurrent.TimeUnit
 @InstallIn(SingletonComponent::class)
 interface DownloadWorkerEntryPoint {
     fun downloadLyricProvider(): DownloadLyricProvider
+    fun mediaUriProvider(): MediaUriProvider
 }
 
 open class DownloadWorker(
@@ -101,6 +107,12 @@ open class DownloadWorker(
             applicationContext,
             DownloadWorkerEntryPoint::class.java
         ).downloadLyricProvider()
+    }
+    private val mediaUriProvider: MediaUriProvider by lazy {
+        EntryPointAccessors.fromApplication(
+            applicationContext,
+            DownloadWorkerEntryPoint::class.java
+        ).mediaUriProvider()
     }
     private val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -211,8 +223,12 @@ open class DownloadWorker(
             }
         }
 
+        // Downloads follow the same chain as playback, but at a strict step: a source that cannot
+        // deliver the requested quality is skipped instead of handing back something smaller.
+        val audioUrl = resolveAudioUrl(songId, task)
+
         // A local song needs only lyric/tag repair; its audio URL is irrelevant.
-        if (task.url.isBlank()) {
+        if (audioUrl.isBlank()) {
             failedCount.incrementAndGet()
             updateTask(db, songId, DownloadStatus.FAILED, 0)
             return
@@ -220,7 +236,7 @@ open class DownloadWorker(
 
         updateTask(db, songId, DownloadStatus.DOWNLOADING, 0)
 
-        val suffix = DownloadFileNames.audioExtension(task.fileType, task.url)
+        val suffix = DownloadFileNames.audioExtension(task.fileType, audioUrl)
         if (suffix == null) {
             Timber.w("Unsupported audio extension for song $songId")
             failedCount.incrementAndGet()
@@ -260,7 +276,7 @@ open class DownloadWorker(
             coroutineScope {
             val metadata = downloadWithMetadata(
                 downloadAudio = {
-                    downloadFile(task.url, tempFile) { progress ->
+                    downloadFile(audioUrl, tempFile) { progress ->
                         updateTask(db, songId, DownloadStatus.DOWNLOADING, progress)
                     }
                 },
@@ -331,6 +347,31 @@ open class DownloadWorker(
     }
 
     /** A sidecar failure never invalidates a successfully downloaded audio file. */
+    /**
+     * Official ids are re-resolved through the configured chain so a download can pick a better
+     * source than NetEase; the URL the caller already resolved stays as the fallback.
+     */
+    private suspend fun resolveAudioUrl(songId: String, task: DownloadTask): String {
+        val numeric = songId.toLongOrNull()?.takeIf { it > 0 } ?: return task.url
+        val tier = downloadTier()
+        val candidate = try {
+            mediaUriProvider.resolveForDownload(numeric.toString(), tier)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            Timber.tag("DownloadWorker").w("Source chain failed for $songId, using the resolved URL")
+            null
+        }
+        return candidate?.url ?: task.url
+    }
+
+    /** The download quality the user picked; downloads never silently drop below it. */
+    private suspend fun downloadTier(): QualityTier {
+        val saved = runCatching { applicationContext.dataStore.data.first()[DownloadQualityKey] }.getOrNull()
+        val quality = DownloadQuality.entries.firstOrNull { it.name == saved } ?: DownloadQuality.EXHIGH
+        return QualityTier.fromDownloadQuality(quality)
+    }
+
     private suspend fun saveLyricSidecar(
         songId: String,
         task: DownloadTask,

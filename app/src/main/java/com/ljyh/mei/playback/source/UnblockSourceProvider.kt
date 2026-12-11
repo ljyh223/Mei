@@ -10,8 +10,11 @@ import javax.inject.Inject
 import kotlin.math.abs
 
 /**
- * Legacy QQ / Kuwo / Mig performance resolvers. The 15s budget and the real-duration match stay
- * as they were; only the surrounding branch moved out of MediaUriProvider.
+ * Legacy QQ / Kuwo / Mig performance resolvers. The 15s budget and the real-duration match stay as
+ * they were; only the surrounding branch moved out of MediaUriProvider.
+ *
+ * These resolvers hand back a plain URL with no quality declaration, so the candidate reports
+ * `tier = null` and the chain only counts it for the bottom quality step.
  */
 class UnblockSourceProvider @Inject constructor(
     private val unblockResolver: UnblockResolver,
@@ -37,6 +40,7 @@ class UnblockSourceProvider @Inject constructor(
             source = PlaybackSourceInfo("解灰 · ${sourceDisplayName(audio.track.id.source)}", null),
             ttlMs = 2 * 60_000,
             entry = SourceEntry.Unblock,
+            tier = null,
         )
     }
 

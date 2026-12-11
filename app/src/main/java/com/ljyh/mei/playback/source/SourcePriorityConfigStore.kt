@@ -26,6 +26,9 @@ import javax.inject.Singleton
 data class SourcePriority(
     val order: List<SourceEntry> = DEFAULT_ORDER,
     val enabled: Set<SourceEntry> = DEFAULT_ENABLED,
+    val strategy: SourceStrategy = SourceStrategy.SpeedFirst,
+    /** Speed-first floor: answers below it only play when nothing better arrives. */
+    val minTier: QualityTier = QualityTier.Low,
 ) {
     /** Enabled nodes in execution order. */
     val chain: List<SourceEntry> get() = order.filter { it in enabled }
@@ -47,6 +50,8 @@ private val DEFAULT_ENABLED = setOf(SourceEntry.NetEase, SourceEntry.LxGroup)
 
 internal val SourcePriorityOrderKey = stringPreferencesKey("sourcePriorityOrder")
 internal val SourcePriorityEnabledKey = stringPreferencesKey("sourcePriorityEnabled")
+internal val SourceStrategyKey = stringPreferencesKey("sourceStrategy")
+internal val SourceMinTierKey = stringPreferencesKey("sourceMinTier")
 
 interface SourcePriorityConfigSource {
     suspend fun priority(): SourcePriority
@@ -71,7 +76,12 @@ fun Preferences.sourcePriority(): SourcePriority {
     val order = storedOrder?.decodeSourceEntries()?.normalizeOrder() ?: DEFAULT_ORDER
     val enabled = storedEnabled?.decodeSourceEntries()?.toSet() ?: order.toSet()
     // NetEase is the official source and is always available; drop unknown or stale names.
-    return SourcePriority(order, enabled + SourceEntry.NetEase)
+    return SourcePriority(
+        order = order,
+        enabled = enabled + SourceEntry.NetEase,
+        strategy = SourceStrategy.parse(this[SourceStrategyKey]),
+        minTier = QualityTier.parse(this[SourceMinTierKey]) ?: QualityTier.Low,
+    )
 }
 
 /** Keeps every entry exactly once: stored order first, then anything a future version added. */
@@ -111,6 +121,8 @@ fun rememberSourcePriority(): MutableState<SourcePriority> {
                         context.dataStore.edit { preferences ->
                             preferences[SourcePriorityOrderKey] = value.order.encodeSourceEntries()
                             preferences[SourcePriorityEnabledKey] = value.enabled.encodeSourceEntries()
+                            preferences[SourceStrategyKey] = value.strategy.name
+                            preferences[SourceMinTierKey] = value.minTier.name
                         }
                     }
                 }

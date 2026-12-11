@@ -37,16 +37,26 @@ internal fun JsonObject.long(key: String, default: Long = 0): Long =
 /** Never infer the duration of returned audio from a catalog song's duration. */
 object PreviewPolicy {
     fun isPreview(durationMs: Long?): Boolean = durationMs != null && durationMs in 0..30_000
+    private val lxSteps = listOf("128k", "320k", "flac", "flac24bit")
+
+    /** Steps from [requested] down, as the chain historically derived them locally. */
     fun qualities(requested: String, available: List<String>): List<String> {
-        val ordered = listOf("128k", "320k", "flac", "flac24bit")
         val target = when (requested.lowercase()) {
             "standard", "128k" -> 0
             "higher", "exhigh", "320k" -> 1
             "lossless", "flac" -> 2
             else -> 3
         }
-        return ordered.take(target + 1).asReversed().filter { it in available }
+        return qualities(lxSteps.take(target + 1).asReversed(), available)
     }
+
+    /**
+     * Only the steps the chain allowed, in the order it asked for them. The resolver no longer
+     * decides on its own how far to downshift: quality-first asks one step at a time, speed-first
+     * passes every accepted step at once.
+     */
+    fun qualities(allowed: List<String>, available: List<String>): List<String> =
+        allowed.filter { it in available }
 }
 
 internal fun java.io.InputStream.readLimited(limit: Int): ByteArray {

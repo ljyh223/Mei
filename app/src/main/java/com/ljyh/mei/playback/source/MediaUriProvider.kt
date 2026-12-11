@@ -26,7 +26,21 @@ import javax.inject.Singleton
 
 class SourceNotFoundException(message: String) : IOException(message)
 data class ResolvedMediaUri(val uri: Uri, val cacheKey: String, val headers: Map<String, String> = emptyMap())
-data class PlaybackSourceInfo(val name: String, val quality: String?, val isNetease: Boolean = false)
+
+/**
+ * What the player screen shows. [declaredTier] is what the source claimed; [actualTier] is what the
+ * decoder really produced, and the label must follow the latter so a 128 kbit/s MP3 served for a
+ * lossless request never reads "无损".
+ */
+data class PlaybackSourceInfo(
+    val name: String,
+    val quality: String?,
+    val isNetease: Boolean = false,
+    val declaredTier: QualityTier? = null,
+    val actualTier: QualityTier? = null,
+) {
+    val tier: QualityTier? get() = actualTier ?: declaredTier
+}
 
 @Singleton
 class MediaUriProvider @Inject constructor(
@@ -77,7 +91,11 @@ class MediaUriProvider @Inject constructor(
             val plugin = musicFree.snapshot().firstOrNull { it.id == track.pluginId }
             return selected(mediaId, CachedUrl(
                 audio.url, System.currentTimeMillis() + 60_000, baseKey, "musicfree",
-                PlaybackSourceInfo("MusicFree · ${plugin?.name.orEmpty()}", musicFreePlaybackQuality(audio.quality)),
+                PlaybackSourceInfo(
+                    "MusicFree · ${plugin?.name.orEmpty()}",
+                    musicFreePlaybackQuality(audio.quality),
+                    declaredTier = QualityTier.fromLx(audio.quality),
+                ),
                 "musicfree|$mediaId", audio.headers,
             ), recordPlayback)
         }
@@ -99,10 +117,13 @@ class MediaUriProvider @Inject constructor(
             try {
                 val request = SourceRequest(
                     mediaId = mediaId,
-                    quality = quality,
+                    requestedQuality = quality,
                     excluded = excluded,
                     target = memoizedTarget(mediaId),
                     skip = if (skipNetease) setOf(SourceEntry.NetEase) else emptySet(),
+                    tier = QualityTier.fromRequested(quality),
+                    acceptedTiers = QualityTier.descendingTo(QualityTier.fromRequested(quality)),
+                    strictQuality = false,
                 )
                 val candidate = priorityResolver.resolve(request) ?: throw SourceNotFoundException(
                     if (chain == listOf(SourceEntry.NetEase)) "网易云暂无可播放的完整音频，备用音源已关闭"
@@ -156,6 +177,47 @@ class MediaUriProvider @Inject constructor(
     fun invalidateRemoteUrl(mediaId: String) {
         urlCache.keys.removeIf { it.startsWith("$mediaId|") }
         musicFree.invalidate(mediaId)
+    }
+
+    /**
+     * Called once the player has actually decoded the stream: from that moment the quality label
+     * describes the audio instead of the source's claim.
+     */
+    fun updateActualTier(mediaId: String, tier: QualityTier?) {
+        if (tier == null) return
+        _sourceInfo.update { map ->
+            val info = map[mediaId] ?: return@update map
+            if (info.actualTier == tier) map else map + (mediaId to info.copy(actualTier = tier))
+        }
+        lastResolved[mediaId]?.let { cached ->
+            if (cached.source.actualTier != tier) {
+                lastResolved[mediaId] = cached.copy(source = cached.source.copy(actualTier = tier))
+            }
+        }
+    }
+
+    /**
+     * Downloads bypass the playback cache but use the same chain. The requested step is strict: a
+     * node that cannot deliver it is skipped instead of silently handing back something smaller.
+     */
+    suspend fun resolveForDownload(mediaId: String, tier: QualityTier): SourceCandidate? {
+        val request = SourceRequest(
+            mediaId = mediaId,
+            requestedQuality = tier.neteaseLevel,
+            excluded = emptySet(),
+            target = memoizedTarget(mediaId),
+            tier = tier,
+            acceptedTiers = listOf(tier),
+            strictQuality = true,
+        )
+        return try {
+            priorityResolver.resolve(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Timber.tag("AudioSource").w("Download resolution failed: id=%s type=%s", mediaId, error.javaClass.simpleName)
+            null
+        }
     }
 
     suspend fun externalDetails(ids: List<String>): List<com.ljyh.mei.data.model.domain.MediaMetadata> =

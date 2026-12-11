@@ -32,6 +32,8 @@ import com.ljyh.mei.ui.component.glass.MeiLargeTitle
 import com.ljyh.mei.ui.component.glass.MeiPinnedPage
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.screen.Screen
+import com.ljyh.mei.playback.source.QualityTier
+import com.ljyh.mei.playback.source.SourceStrategy
 import com.ljyh.mei.playback.source.rememberSourcePriority
 import com.ljyh.mei.ui.screen.setting.component.EditTextPreference
 import com.ljyh.mei.ui.screen.setting.component.ListPreference
@@ -53,6 +55,24 @@ fun SourceAndLyricsSettingsScreen() {
             MeiLargeTitle("音源与平台歌词")
             PreferenceSection("其他音源与歌词") {
                 val (sourcePriority, onSourcePriorityChange) = rememberSourcePriority()
+                ListPreference(
+                    title = { Text("音源选择策略") },
+                    description = sourcePriority.strategy.description,
+                    selectedValue = sourcePriority.strategy,
+                    values = SourceStrategy.entries,
+                    valueText = { it.label },
+                    onValueSelected = { onSourcePriorityChange(sourcePriority.copy(strategy = it)) },
+                )
+                if (sourcePriority.strategy == SourceStrategy.SpeedFirst) {
+                    ListPreference(
+                        title = { Text("竞速最低音质") },
+                        description = "低于该档的响应不参与竞速；若没有任何达到该档的结果，仍回退到更低档播放",
+                        selectedValue = sourcePriority.minTier,
+                        values = QualityTier.entries,
+                        valueText = { it.label },
+                        onValueSelected = { onSourcePriorityChange(sourcePriority.copy(minTier = it)) },
+                    )
+                }
                 Text(
                     text = "备用音源顺序",
                     style = MaterialTheme.typography.labelLarge,
