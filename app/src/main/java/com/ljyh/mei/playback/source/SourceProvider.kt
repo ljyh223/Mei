@@ -20,6 +20,8 @@ data class SourceRequest(
     /** Null means "every step down to the bottom", i.e. a provider may downscale on its own. */
     val acceptedTiers: List<QualityTier>? = null,
     val strictQuality: Boolean = false,
+    /** Overrides the configured strategy for this one request (downloads, lossless playback). */
+    val strategy: SourceStrategy? = null,
 ) {
     /** Accepted steps, highest first. */
     val tiers: List<QualityTier>

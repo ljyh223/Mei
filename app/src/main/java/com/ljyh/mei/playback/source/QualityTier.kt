@@ -73,6 +73,15 @@ enum class QualityTier(val label: String, val rank: Int) {
         fun descendingTo(target: QualityTier, floor: QualityTier = Low): List<QualityTier> =
             entries.filter { it.rank in floor.rank..target.rank }.sortedByDescending { it.rank }
 
+        /**
+         * Download walk: the selected step first, then down to [floor]. A selection already below
+         * the floor keeps its own step instead of being raised.
+         */
+        fun downloadTiers(target: QualityTier, floor: QualityTier = High): List<QualityTier> {
+            val bottom = if (target.rank < floor.rank) target else floor
+            return descendingTo(target, bottom)
+        }
+
         fun parse(name: String?): QualityTier? = entries.firstOrNull { it.name == name }
     }
 }

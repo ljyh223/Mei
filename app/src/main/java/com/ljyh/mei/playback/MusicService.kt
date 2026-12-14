@@ -404,6 +404,15 @@ class MusicService : MediaLibraryService(),
                 sources.forEach { (mediaId, info) ->
                     if (shown[mediaId] == info) return@forEach
                     shown[mediaId] = info
+                    // A stream below the selected step is reported instead of silently relabelled.
+                    if (info.fellBack) {
+                        val wanted = info.requestedTier?.label.orEmpty()
+                        val actual = info.tier?.label.orEmpty()
+                        Handler(Looper.getMainLooper()).post {
+                            Toast.makeText(context, "无$wanted 音源，已回退至$actual", Toast.LENGTH_SHORT).show()
+                        }
+                        return@forEach
+                    }
                     if (info.name == "网易云" || info.name == "本地") return@forEach
                     val detail = listOfNotNull(info.name, info.quality).joinToString(" · ")
                     Handler(Looper.getMainLooper()).post {

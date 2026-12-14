@@ -38,8 +38,18 @@ data class PlaybackSourceInfo(
     val isNetease: Boolean = false,
     val declaredTier: QualityTier? = null,
     val actualTier: QualityTier? = null,
+    /** What the player asked for, so a fallback can be explained instead of silently shown. */
+    val requestedTier: QualityTier? = null,
 ) {
     val tier: QualityTier? get() = actualTier ?: declaredTier
+
+    /** True when the stream ended up below what the user selected. */
+    val fellBack: Boolean
+        get() {
+            val actual = tier ?: return false
+            val wanted = requestedTier ?: return false
+            return actual.rank < wanted.rank
+        }
 }
 
 @Singleton
@@ -115,15 +125,20 @@ class MediaUriProvider @Inject constructor(
             cached()?.let { return@withLock it }
             val (skipNetease, excluded) = recovery.snapshot(recoveryKey)
             try {
+                val tier = QualityTier.fromRequested(quality)
+                // Lossless and above is an explicit quality request: wait for it instead of
+                // letting a fast 320k answer win the race.
+                val strategy = if (tier.rank >= QualityTier.Lossless.rank) SourceStrategy.QualityFirst else null
                 val request = SourceRequest(
                     mediaId = mediaId,
                     requestedQuality = quality,
                     excluded = excluded,
                     target = memoizedTarget(mediaId),
                     skip = if (skipNetease) setOf(SourceEntry.NetEase) else emptySet(),
-                    tier = QualityTier.fromRequested(quality),
-                    acceptedTiers = QualityTier.descendingTo(QualityTier.fromRequested(quality)),
+                    tier = tier,
+                    acceptedTiers = QualityTier.descendingTo(tier),
                     strictQuality = false,
+                    strategy = strategy,
                 )
                 val candidate = priorityResolver.resolve(request) ?: throw SourceNotFoundException(
                     if (chain == listOf(SourceEntry.NetEase)) "网易云暂无可播放的完整音频，备用音源已关闭"
@@ -134,7 +149,7 @@ class MediaUriProvider @Inject constructor(
                     expiresAtMs = System.currentTimeMillis() + candidate.ttlMs,
                     playbackCacheKey = baseKey + candidate.cacheKeySuffix,
                     identity = candidate.identity,
-                    source = candidate.source,
+                    source = candidate.source.copy(requestedTier = tier),
                     recoveryKey = recoveryKey,
                     headers = candidate.headers,
                     entry = candidate.entry,
@@ -197,18 +212,25 @@ class MediaUriProvider @Inject constructor(
     }
 
     /**
-     * Downloads bypass the playback cache but use the same chain. The requested step is strict: a
-     * node that cannot deliver it is skipped instead of silently handing back something smaller.
+     * Downloads use their own quality-first walk: the selected step is tried first, then the chain
+     * steps down one at a time but never below [floor]. Returning null means no node could deliver
+     * anything at or above the floor, and the caller must fail the song rather than write a file
+     * whose quality nobody asked for.
      */
-    suspend fun resolveForDownload(mediaId: String, tier: QualityTier): SourceCandidate? {
+    suspend fun resolveForDownload(
+        mediaId: String,
+        target: QualityTier,
+        floor: QualityTier = QualityTier.High,
+    ): SourceCandidate? {
+        val bottom = if (target.rank < floor.rank) target else floor
         val request = SourceRequest(
             mediaId = mediaId,
-            requestedQuality = tier.neteaseLevel,
+            requestedQuality = target.neteaseLevel,
             excluded = emptySet(),
             target = memoizedTarget(mediaId),
-            tier = tier,
-            acceptedTiers = listOf(tier),
-            strictQuality = true,
+            tier = target,
+            acceptedTiers = QualityTier.downloadTiers(target, bottom),
+            strategy = SourceStrategy.QualityFirst,
         )
         return try {
             priorityResolver.resolve(request)

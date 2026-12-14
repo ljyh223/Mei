@@ -46,6 +46,27 @@ class QualityTierTest {
         assertTrue(!QualityTier.Low.meets(QualityTier.High))
     }
 
+    @Test fun downloadWalkNeverDropsBelowTheFloor() {
+        assertEquals(
+            listOf(QualityTier.HiRes, QualityTier.Lossless, QualityTier.High),
+            QualityTier.downloadTiers(QualityTier.HiRes),
+        )
+        assertEquals(
+            listOf(QualityTier.Lossless, QualityTier.High),
+            QualityTier.downloadTiers(QualityTier.Lossless),
+        )
+        // A standard download keeps its own step instead of being raised to the floor.
+        assertEquals(listOf(QualityTier.Low), QualityTier.downloadTiers(QualityTier.Low))
+    }
+
+    @Test fun aLowerStreamThanRequestedCountsAsFallback() {
+        val requested = PlaybackSourceInfo("网易云", "lossless", declaredTier = QualityTier.Lossless, requestedTier = QualityTier.Lossless)
+        assertTrue(!requested.copy(actualTier = QualityTier.Lossless).fellBack)
+        assertTrue(requested.copy(actualTier = QualityTier.High).fellBack)
+        // No selection recorded (local files, MusicFree) is not a fallback.
+        assertTrue(!requested.copy(requestedTier = null, actualTier = QualityTier.High).fellBack)
+    }
+
     @Test fun decodedFormatDecidesTheTier() {
         // A 128 kbit/s MP3 served for a lossless request must never read as lossless.
         assertEquals(QualityTier.Low, AudioFormatTier.of("audio/mpeg", 44_100, 128_000))

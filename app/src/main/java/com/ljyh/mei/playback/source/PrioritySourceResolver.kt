@@ -43,7 +43,7 @@ class PrioritySourceResolver(
         val policy = config.priority()
         val chain = policy.chain.filterNot { it in request.skip }
         if (chain.isEmpty()) return null
-        return when (policy.strategy) {
+        return when (request.strategy ?: policy.strategy) {
             SourceStrategy.SpeedFirst -> speedFirst(chain, request, policy.minTier)
             SourceStrategy.QualityFirst -> qualityFirst(chain, request)
         }

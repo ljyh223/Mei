@@ -175,6 +175,17 @@ class PrioritySourceResolverTest {
         assertNotNull(resolver.resolve(request(tier = QualityTier.Low)))
     }
 
+    @Test fun aRequestCanForceQualityFirstRegardlessOfTheSetting() = runBlocking {
+        // Lossless playback and downloads must wait for the step even when speed-first is configured.
+        val lx = FakeProvider { candidate(LxGroup, QualityTier.Lossless) }
+        val resolver = resolver(lxFirst, SourceStrategy.SpeedFirst, netEase = FakeProvider { null }, lx = lx)
+
+        val forced = request(tier = QualityTier.Lossless).copy(
+            strategy = SourceStrategy.QualityFirst,
+        )
+        assertEquals(QualityTier.Lossless, resolver.resolve(forced)?.tier)
+    }
+
     // endregion
 
     private val defaultPriority = SourcePriority(DEFAULT_ORDER, setOf(NetEase, LxGroup))

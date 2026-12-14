@@ -22,6 +22,7 @@ import com.ljyh.mei.constants.DownloadQuality
 import com.ljyh.mei.constants.DownloadQualityKey
 import com.ljyh.mei.playback.source.MediaUriProvider
 import com.ljyh.mei.playback.source.QualityTier
+import com.ljyh.mei.playback.source.SourceCandidate
 import com.ljyh.mei.utils.preferences.dataStore
 import com.ljyh.mei.data.model.room.DownloadTask
 import com.ljyh.mei.data.model.room.DownloadStatus
@@ -223,9 +224,12 @@ open class DownloadWorker(
             }
         }
 
-        // Downloads follow the same chain as playback, but at a strict step: a source that cannot
-        // deliver the requested quality is skipped instead of handing back something smaller.
-        val audioUrl = resolveAudioUrl(songId, task)
+        // Downloads walk the chain quality-first with a floor: a lossless request may land on
+        // 320k, but never on something below it, and never on an unverified pre-resolved URL.
+        val resolved = resolveDownloadSource(songId)
+        resolved?.tier?.let { db.downloadDao().updateQuality(songId, it.label) }
+        val audioUrl = resolved?.url
+            ?: task.url.takeIf { songId.toLongOrNull() == null }.orEmpty()
 
         // A local song needs only lyric/tag repair; its audio URL is irrelevant.
         if (audioUrl.isBlank()) {
@@ -348,21 +352,20 @@ open class DownloadWorker(
 
     /** A sidecar failure never invalidates a successfully downloaded audio file. */
     /**
-     * Official ids are re-resolved through the configured chain so a download can pick a better
-     * source than NetEase; the URL the caller already resolved stays as the fallback.
+     * Official ids are resolved through the configured chain, so a download can pick a better
+     * source than NetEase. The caller's pre-resolved URL is only used for non-NetEase ids, because
+     * its quality was never checked against the selected download quality.
      */
-    private suspend fun resolveAudioUrl(songId: String, task: DownloadTask): String {
-        val numeric = songId.toLongOrNull()?.takeIf { it > 0 } ?: return task.url
-        val tier = downloadTier()
-        val candidate = try {
-            mediaUriProvider.resolveForDownload(numeric.toString(), tier)
+    private suspend fun resolveDownloadSource(songId: String): SourceCandidate? {
+        val numeric = songId.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return try {
+            mediaUriProvider.resolveForDownload(numeric.toString(), downloadTier())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            Timber.tag("DownloadWorker").w("Source chain failed for $songId, using the resolved URL")
+            Timber.tag("DownloadWorker").w("Source chain failed for $songId")
             null
         }
-        return candidate?.url ?: task.url
     }
 
     /** The download quality the user picked; downloads never silently drop below it. */
