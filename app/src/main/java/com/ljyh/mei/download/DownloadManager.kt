@@ -6,12 +6,13 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.ljyh.mei.AppContext
+import com.ljyh.mei.constants.DownloadQuality
+import com.ljyh.mei.constants.DownloadQualityKey
+import com.ljyh.mei.data.model.domain.MediaMetadata
 import com.ljyh.mei.data.model.room.DownloadStatus
 import com.ljyh.mei.data.model.room.DownloadTask
 import com.ljyh.mei.di.AppDatabase
-import com.ljyh.mei.download.DownloadWorker
-import com.ljyh.mei.download.SongDownloadInfo
-import com.ljyh.mei.utils.system.createNotificationChannel
+import com.ljyh.mei.utils.preferences.dataStore
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -25,10 +26,44 @@ object DownloadManager {
         return "Music/Mei"
     }
 
-    suspend fun enqueue(
+    suspend fun enqueueTracks(
+        context: Context,
+        tracks: List<MediaMetadata>,
+        playlistName: String,
+        quality: DownloadQuality,
+        playlistId: String = "",
+        downloadPath: String = getDefaultDownloadPath(),
+        saveSeparateLyrics: Boolean = false,
+    ) = enqueue(
+        context = context,
+        songs = tracks.map { track ->
+            SongDownloadInfo(
+                songId = track.id.toString(),
+                url = null,
+                songTitle = track.title,
+                songArtist = track.artists.map { it.name },
+                songAlbum = track.album.title,
+                songCover = track.coverUrl,
+                duration = track.duration,
+            )
+        },
+        playlistName = playlistName,
+        quality = quality,
+        playlistId = playlistId,
+        downloadPath = downloadPath,
+        saveSeparateLyrics = saveSeparateLyrics,
+    )
+
+    internal suspend fun defaultQuality(context: Context): DownloadQuality {
+        val saved = context.dataStore.data.first()[DownloadQualityKey]
+        return DownloadQuality.entries.firstOrNull { it.name == saved } ?: DownloadQuality.EXHIGH
+    }
+
+    private suspend fun enqueue(
         context: Context,
         songs: List<SongDownloadInfo>,
         playlistName: String,
+        quality: DownloadQuality,
         playlistId: String = "",
         downloadPath: String = getDefaultDownloadPath(),
         saveSeparateLyrics: Boolean = false,
@@ -57,6 +92,7 @@ object DownloadManager {
                     songAlbum = info.songAlbum,
                     songCover = info.songCover,
                     quality = "",
+                    requestedQuality = quality.name,
                     saveSeparateLyrics = saveSeparateLyrics,
                     createdAt = System.currentTimeMillis(),
                     updatedAt = System.currentTimeMillis()
@@ -113,10 +149,13 @@ object DownloadManager {
                     songArtist = task.songArtist.split("/").map { it.trim() }.filter { it.isNotBlank() },
                     songAlbum = task.songAlbum,
                     songCover = task.songCover,
-                    duration = 0
+                    duration = 0,
+                    fileType = task.fileType,
                 )
             ),
             playlistName = playlistName,
+            quality = DownloadQuality.entries.firstOrNull { it.name == task.requestedQuality }
+                ?: defaultQuality(context),
             playlistId = "resume_${System.currentTimeMillis()}",
             downloadPath = downloadPath,
             saveSeparateLyrics = task.saveSeparateLyrics,

@@ -2,6 +2,7 @@ package com.ljyh.mei.playback.source
 
 import android.net.Uri
 import androidx.core.net.toUri
+import com.ljyh.mei.constants.DownloadQuality
 import com.ljyh.mei.data.model.api.GetSongDetails
 import com.ljyh.mei.data.network.api.ApiService
 import com.ljyh.mei.di.repository.SongRepository
@@ -219,13 +220,14 @@ class MediaUriProvider @Inject constructor(
      */
     suspend fun resolveForDownload(
         mediaId: String,
-        target: QualityTier,
+        quality: DownloadQuality,
         floor: QualityTier = QualityTier.High,
     ): SourceCandidate? {
+        val target = QualityTier.fromDownloadQuality(quality)
         val bottom = if (target.rank < floor.rank) target else floor
         val request = SourceRequest(
             mediaId = mediaId,
-            requestedQuality = target.neteaseLevel,
+            requestedQuality = quality.text,
             excluded = emptySet(),
             target = memoizedTarget(mediaId),
             tier = target,

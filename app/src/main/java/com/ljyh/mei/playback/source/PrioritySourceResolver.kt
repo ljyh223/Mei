@@ -3,8 +3,10 @@ package com.ljyh.mei.playback.source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -14,8 +16,8 @@ import javax.inject.Singleton
  * Walks the configured chain and returns the stream that the current strategy prefers.
  *
  * - [SourceStrategy.SpeedFirst] asks every enabled node at once (staggered by chain order) so the
- *   first playable answer starts playback; results that arrive within [SPEED_WINDOW_MS] of it are
- *   compared and the highest tier wins, but a later result never replaces what is already playing.
+ *   best available answer wins. A result below the target gets a short comparison window while
+ *   other nodes are pending. Playback uses the chosen stream from the start.
  * - [SourceStrategy.QualityFirst] asks one quality step at a time, from the target down, and only
  *   drops a step when the whole chain failed to produce it.
  *
@@ -54,34 +56,20 @@ class PrioritySourceResolver(
         chain: List<SourceEntry>,
         request: SourceRequest,
         floor: QualityTier,
-    ): SourceCandidate? = coroutineScope {
-        val scopeJob = coroutineContext[Job]!!
-        val results = Channel<SourceCandidate>(Channel.UNLIMITED)
-        val jobs = chain.mapIndexed { index, entry ->
-            launch {
-                try {
-                    delay(index * timing.staggerMs)
-                    ask(entry, request)?.let { results.trySend(it) }
-                } catch (cancelled: CancellationException) {
-                    // A provider that aborts must not look like a node without an answer.
-                    if (coroutineContext[Job]?.isCancelled != true) scopeJob.cancel(CancellationException("source aborted", cancelled))
-                    throw cancelled
-                }
+    ): SourceCandidate? = withCandidates(chain, request) { results ->
+        val first = withTimeoutOrNull(timing.totalBudgetMs) { results.receiveCatching().getOrNull() }
+            ?: return@withCandidates null
+        val target = maxOf(request.tier, floor)
+        if (first.tier?.atLeast(target) == true) return@withCandidates first
+
+        val collected = mutableListOf(first)
+        withTimeoutOrNull(timing.speedWindowMs) {
+            for (candidate in results) {
+                collected += candidate
+                if (candidate.tier?.atLeast(target) == true) break
             }
         }
-        try {
-            val first = withTimeoutOrNull(timing.totalBudgetMs) { results.receive() }
-                ?: return@coroutineScope null
-            val collected = mutableListOf(first)
-            // Keep collecting only for the short comparison window.
-            withTimeoutOrNull(timing.speedWindowMs) {
-                while (true) collected += results.receive()
-            }
-            best(collected, floor, chain)
-        } finally {
-            jobs.forEach { it.cancel() }
-            results.close()
-        }
+        best(collected, floor, chain)
     }
 
     /** The floor is a preference, not a veto: when nothing meets it, lower answers still play. */
@@ -116,29 +104,50 @@ class PrioritySourceResolver(
         request: SourceRequest,
         tier: QualityTier,
         budgetMs: Long,
+    ): SourceCandidate? {
+        val strict = request.copy(tier = tier, acceptedTiers = listOf(tier), strictQuality = true)
+        return withCandidates(chain, strict) { results ->
+            withTimeoutOrNull(budgetMs) {
+                var match: SourceCandidate? = null
+                for (candidate in results) {
+                    if (candidate.tier == tier || (candidate.tier == null && tier == QualityTier.Low)) {
+                        match = candidate
+                        break
+                    }
+                }
+                match
+            }
+        }
+    }
+
+    private suspend fun withCandidates(
+        chain: List<SourceEntry>,
+        request: SourceRequest,
+        choose: suspend (ReceiveChannel<SourceCandidate>) -> SourceCandidate?,
     ): SourceCandidate? = coroutineScope {
         val scopeJob = coroutineContext[Job]!!
-        val strict = request.copy(tier = tier, acceptedTiers = listOf(tier), strictQuality = true)
         val results = Channel<SourceCandidate>(Channel.UNLIMITED)
         val jobs = chain.mapIndexed { index, entry ->
             launch {
                 try {
                     delay(index * timing.staggerMs)
-                    val candidate = ask(entry, strict) ?: return@launch
-                    // A node that cannot state its tier (unblock) only counts for the bottom step.
-                    val acceptable = candidate.tier == tier ||
-                        (candidate.tier == null && tier == QualityTier.Low)
-                    if (acceptable) results.trySend(candidate)
+                    ask(entry, request)?.let { results.trySend(it) }
                 } catch (cancelled: CancellationException) {
+                    // Preserve a provider's own cancellation, including when no result was sent.
                     if (coroutineContext[Job]?.isCancelled != true) scopeJob.cancel(CancellationException("source aborted", cancelled))
                     throw cancelled
                 }
             }
         }
+        val closeWhenDone = launch {
+            jobs.joinAll()
+            results.close()
+        }
         try {
-            withTimeoutOrNull(budgetMs) { results.receive() }
+            choose(results)
         } finally {
             jobs.forEach { it.cancel() }
+            closeWhenDone.cancel()
             results.close()
         }
     }

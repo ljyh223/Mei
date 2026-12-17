@@ -45,6 +45,7 @@ data class SourceCandidate(
     val entry: SourceEntry,
     val tier: QualityTier? = null,
     val headers: Map<String, String> = emptyMap(),
+    val fileType: String? = null,
 )
 
 interface SourceProvider {

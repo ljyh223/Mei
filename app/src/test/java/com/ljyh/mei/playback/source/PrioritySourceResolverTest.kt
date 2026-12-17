@@ -6,6 +6,7 @@ import com.ljyh.mei.playback.source.SourceEntry.Unblock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -22,7 +23,7 @@ class PrioritySourceResolverTest {
         val netEase = FakeProvider { delay(40); candidate(NetEase, QualityTier.High) }
         val resolver = resolver(lxFirst, SourceStrategy.SpeedFirst, netEase = netEase, lx = lx)
 
-        assertEquals(LxGroup, resolver.resolve(request())?.entry)
+        assertEquals(LxGroup, resolver.resolve(request(tier = QualityTier.Lossless))?.entry)
         // Both nodes race, so the slower one is asked even though it loses.
         assertEquals(1, netEase.calls)
     }
@@ -32,7 +33,27 @@ class PrioritySourceResolverTest {
         val netEase = FakeProvider { delay(60); candidate(NetEase, QualityTier.Lossless) }
         val resolver = resolver(lxFirst, SourceStrategy.SpeedFirst, netEase = netEase, lx = lx)
 
-        assertEquals(NetEase, resolver.resolve(request())?.entry)
+        assertEquals(NetEase, resolver.resolve(request(tier = QualityTier.Lossless))?.entry)
+    }
+
+    @Test fun speedFirstReturnsTargetWithoutWaitingForAnotherNode() = runBlocking {
+        val resolver = resolver(
+            lxFirst,
+            SourceStrategy.SpeedFirst,
+            netEase = FakeProvider { delay(5_000); null },
+            lx = FakeProvider { candidate(LxGroup, QualityTier.High) },
+        ).apply { timing = timing.copy(speedWindowMs = 4_000) }
+        assertEquals(LxGroup, withTimeout(1_000) { resolver.resolve(request()) }?.entry)
+    }
+
+    @Test fun speedFirstReturnsLowerTierWhenAllNodesHaveAnswered() = runBlocking {
+        val resolver = resolver(
+            lxFirst,
+            SourceStrategy.SpeedFirst,
+            netEase = FakeProvider { null },
+            lx = FakeProvider { candidate(LxGroup, QualityTier.Low) },
+        ).apply { timing = timing.copy(speedWindowMs = 4_000) }
+        assertEquals(QualityTier.Low, withTimeout(1_000) { resolver.resolve(request()) }?.tier)
     }
 
     @Test fun speedFirstKeepsTheFloorFromLosingToALowerTier() = runBlocking {
@@ -128,7 +149,8 @@ class PrioritySourceResolverTest {
             lx = lx,
         )
 
-        val result = resolver.resolve(request(tier = QualityTier.Lossless))
+        resolver.timing = resolver.timing.copy(targetBudgetMs = 8_000)
+        val result = withTimeout(1_000) { resolver.resolve(request(tier = QualityTier.Lossless)) }
         assertEquals(QualityTier.High, result?.tier)
         assertEquals(listOf(listOf(QualityTier.Lossless)), seen.take(1))
         assertEquals(listOf(listOf(QualityTier.High)), seen.take(2).drop(1))

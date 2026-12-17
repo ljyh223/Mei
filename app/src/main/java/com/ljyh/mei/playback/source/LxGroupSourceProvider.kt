@@ -33,6 +33,7 @@ class LxGroupSourceProvider @Inject constructor(
             ttlMs = 2 * 60_000,
             entry = SourceEntry.LxGroup,
             tier = tier,
+            fileType = audio.fileType,
         )
     }
 }

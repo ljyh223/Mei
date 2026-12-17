@@ -24,7 +24,14 @@ data class LxCapability(
 )
 
 data class LxCandidate(val source: String, val musicInfo: JsonObject, val durationMs: Long)
-data class LxAudio(val url: String, val scriptId: String, val source: String, val candidateId: String, val quality: String) {
+data class LxAudio(
+    val url: String,
+    val scriptId: String,
+    val source: String,
+    val candidateId: String,
+    val quality: String,
+    val fileType: String? = null,
+) {
     val identity: String get() = "$scriptId|$source|$candidateId|$quality"
 }
 
