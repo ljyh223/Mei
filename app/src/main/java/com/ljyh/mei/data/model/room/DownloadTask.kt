@@ -18,5 +18,6 @@ data class DownloadTask(
     val quality: String = "",
     val saveSeparateLyrics: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val requestedQuality: String? = null,
 )

@@ -18,6 +18,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.ljyh.mei.MainActivity
 import com.ljyh.mei.R
+import com.ljyh.mei.playback.source.MediaUriProvider
+import com.ljyh.mei.playback.source.lx.AudioUrlProbe
 import com.ljyh.mei.data.model.room.DownloadTask
 import com.ljyh.mei.data.model.room.DownloadStatus
 import com.ljyh.mei.data.model.room.Song
@@ -34,6 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -51,6 +54,8 @@ import java.util.concurrent.TimeUnit
 @InstallIn(SingletonComponent::class)
 interface DownloadWorkerEntryPoint {
     fun downloadLyricProvider(): DownloadLyricProvider
+    fun mediaUriProvider(): MediaUriProvider
+    fun audioUrlProbe(): AudioUrlProbe
 }
 
 open class DownloadWorker(
@@ -101,6 +106,15 @@ open class DownloadWorker(
             applicationContext,
             DownloadWorkerEntryPoint::class.java
         ).downloadLyricProvider()
+    }
+    private val mediaUriProvider: MediaUriProvider by lazy {
+        EntryPointAccessors.fromApplication(
+            applicationContext,
+            DownloadWorkerEntryPoint::class.java
+        ).mediaUriProvider()
+    }
+    private val audioUrlProbe: AudioUrlProbe by lazy {
+        EntryPointAccessors.fromApplication(applicationContext, DownloadWorkerEntryPoint::class.java).audioUrlProbe()
     }
     private val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -211,8 +225,23 @@ open class DownloadWorker(
             }
         }
 
-        // A local song needs only lyric/tag repair; its audio URL is irrelevant.
-        if (task.url.isBlank()) {
+        // Downloads walk the chain quality-first with a floor: a lossless request may land on
+        // 320k, but never on something below it, and never on an unverified pre-resolved URL.
+        val audio = try {
+            resolveDownloadAudio(
+                task = task,
+                defaultQuality = { DownloadManager.defaultQuality(applicationContext) },
+                resolveOnline = { id, quality -> mediaUriProvider.resolveForDownload(id, quality) },
+                resolvePlugin = { id, quality -> mediaUriProvider.resolveMedia(id, quality, recordPlayback = false) },
+                probeFileType = { url, headers -> audioUrlProbe.inspect(url, headers)?.fileType },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag("DownloadWorker").w("Download source unavailable for %s (%s)", songId, e.javaClass.simpleName)
+            null
+        }
+        if (audio == null) {
             failedCount.incrementAndGet()
             updateTask(db, songId, DownloadStatus.FAILED, 0)
             return
@@ -220,23 +249,15 @@ open class DownloadWorker(
 
         updateTask(db, songId, DownloadStatus.DOWNLOADING, 0)
 
-        val suffix = DownloadFileNames.audioExtension(task.fileType, task.url)
-        if (suffix == null) {
-            Timber.w("Unsupported audio extension for song $songId")
-            failedCount.incrementAndGet()
-            updateTask(db, songId, DownloadStatus.FAILED, 0)
-            return
-        }
-
+        val suffix = audio.fileType
         val fileName = "${DownloadFileNames.songBaseName(task.songTitle, task.songArtist)}.$suffix"
-        val tempFile = File(tempDir, fileName)
 
         val existingMedia = withContext(Dispatchers.IO) {
             findMediaStoreAudio(applicationContext, fileName, relativePath)
         }
         if (existingMedia != null) {
             try {
-                repairTagsIfNeeded(songId, task, existingMedia.uri.toString(), tempDir)
+                repairTagsIfNeeded(songId, task.copy(fileType = suffix), existingMedia.uri.toString(), tempDir)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -251,16 +272,17 @@ open class DownloadWorker(
                 durationMs = existingMedia.durationMs ?: existingSong?.duration ?: 0L,
                 relativePath = relativePath
             )
-            updateTask(db, songId, DownloadStatus.COMPLETED, 100)
+            db.downloadDao().completeFile(songId, fileName, suffix, audio.tier?.label.orEmpty(), System.currentTimeMillis())
             completedCount.incrementAndGet()
             return
         }
 
+        var tempFile: File? = null
         try {
-            coroutineScope {
+            val audioFile = File.createTempFile("audio-", ".$suffix", tempDir).also { tempFile = it }
             val metadata = downloadWithMetadata(
                 downloadAudio = {
-                    downloadFile(task.url, tempFile) { progress ->
+                    downloadFile(audio, audioFile) { progress ->
                         updateTask(db, songId, DownloadStatus.DOWNLOADING, progress)
                     }
                 },
@@ -270,12 +292,12 @@ open class DownloadWorker(
                 },
             )
 
-            if (metadata != null && tempFile.exists()) {
+            if (metadata != null && audioFile.exists()) {
                 try {
                     val lyric = metadata.lyric
                     val tagStatus = AudioTagWriter.writeTagsWithCoverBytes(
                         task.songTitle, task.songArtist, task.songAlbum,
-                        metadata.coverBytes, tempFile.absolutePath, lyric
+                        metadata.coverBytes, audioFile.absolutePath, lyric
                     )
                     if (lyric != null && tagStatus?.hasLyric != true) {
                         Timber.w("Lyric tag verification failed for ${task.songTitle}")
@@ -288,12 +310,12 @@ open class DownloadWorker(
 
                 val audioDuration = withContext(Dispatchers.IO) {
                     try {
-                        AudioFileIO.read(tempFile).audioHeader.trackLength
+                        AudioFileIO.read(audioFile).audioHeader.trackLength
                     } catch (_: Exception) { 0 }
                 }
 
                 val mediaStoreUri = withContext(Dispatchers.IO) {
-                    insertToMediaStore(applicationContext, tempFile, fileName, suffix, relativePath)
+                    insertToMediaStore(applicationContext, audioFile, fileName, suffix, relativePath)
                 }
 
                 if (mediaStoreUri != null) {
@@ -308,25 +330,24 @@ open class DownloadWorker(
                         durationMs = audioDuration.toLong() * 1_000L,
                         relativePath = relativePath
                     )
-                    updateTask(db, songId, DownloadStatus.COMPLETED, 100)
+                    db.downloadDao().completeFile(songId, fileName, suffix, audio.tier?.label.orEmpty(), System.currentTimeMillis())
                     completedCount.incrementAndGet()
                 } else {
                     failedCount.incrementAndGet()
                     updateTask(db, songId, DownloadStatus.FAILED, 0)
                 }
-                tempFile.delete()
             } else {
                 failedCount.incrementAndGet()
                 updateTask(db, songId, DownloadStatus.FAILED, 0)
             }
-            }
         } catch (e: CancellationException) {
-            tempFile.delete()
             throw e
         } catch (e: Exception) {
             Timber.e(e, "Download failed for ${task.songTitle}")
             failedCount.incrementAndGet()
             updateTask(db, songId, DownloadStatus.FAILED, 0)
+        } finally {
+            tempFile?.delete()
         }
     }
 
@@ -585,48 +606,40 @@ open class DownloadWorker(
     )
 
     private suspend fun downloadFile(
-        url: String,
+        audio: DownloadAudioSource,
         file: File,
         onProgress: suspend (Int) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url(url).build()
-            val response = okHttpClient.newCall(request).execute()
-
-            if (!response.isSuccessful) return@withContext false
-
-            val body = response.body
-            val totalBytes = body.contentLength()
-            var downloadedBytes = 0L
-
-            val source = body.source()
-            val buffer = okio.Buffer()
-
-            file.parentFile?.mkdirs()
-            val sink = file.sink().buffer()
-
-            var lastProgress = -1
-            while (true) {
-                val read = source.read(buffer, 64 * 1024)
-                if (read == -1L) break
-                sink.write(buffer, read)
-                downloadedBytes += read
-
-                if (totalBytes > 0) {
-                    val progress = (downloadedBytes * 100 / totalBytes).toInt()
-                    if (progress != lastProgress) {
-                        lastProgress = progress
-                        onProgress(progress)
+            val request = Request.Builder().url(audio.url).apply {
+                audio.headers.forEach { (name, value) -> header(name, value) }
+            }.build()
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext false
+                val body = response.body
+                val totalBytes = body.contentLength()
+                var downloadedBytes = 0L
+                var lastProgress = -1
+                val source = body.source()
+                val buffer = okio.Buffer()
+                file.sink().buffer().use { sink ->
+                    while (true) {
+                        ensureActive()
+                        val read = source.read(buffer, 64 * 1024)
+                        if (read == -1L) break
+                        sink.write(buffer, read)
+                        downloadedBytes += read
+                        if (totalBytes > 0) {
+                            val progress = (downloadedBytes * 100 / totalBytes).toInt()
+                            if (progress != lastProgress) {
+                                lastProgress = progress
+                                onProgress(progress)
+                            }
+                        }
                     }
                 }
+                downloadedBytes > 0 && (totalBytes < 0 || downloadedBytes == totalBytes)
             }
-
-            sink.flush()
-            sink.close()
-            source.close()
-            response.close()
-
-            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

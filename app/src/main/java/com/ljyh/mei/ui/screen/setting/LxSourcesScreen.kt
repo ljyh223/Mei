@@ -29,9 +29,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import com.ljyh.mei.ui.screen.setting.component.AudioSourceModePreference
-import com.ljyh.mei.utils.preferences.AudioSourceMode
-import com.ljyh.mei.utils.preferences.AudioSourceModeKey
+import com.ljyh.mei.playback.source.SourceEntry
+import com.ljyh.mei.playback.source.rememberSourcePriority
+import com.ljyh.mei.ui.screen.setting.component.SwitchPreference
 import com.ljyh.mei.playback.source.lx.sourceDisplayName
 import com.ljyh.mei.ui.local.LocalNavController
 import androidx.compose.foundation.layout.asPaddingValues
@@ -39,14 +39,14 @@ import com.ljyh.mei.ui.component.glass.MeiPinnedLazyPage
 import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
-import com.ljyh.mei.utils.preferences.rememberEnumPreference
 import com.ljyh.mei.ui.component.layout.meiPageGutter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LxSourcesScreen(scrollBehavior: TopAppBarScrollBehavior, viewModel: LxSourcesViewModel = hiltViewModel()) {
     val navController = LocalNavController.current
-    val (audioSourceMode, onAudioSourceModeChange) = rememberEnumPreference(AudioSourceModeKey, AudioSourceMode.Lx)
+    val (sourcePriority, onSourcePriorityChange) = rememberSourcePriority()
+    val lxEnabled = SourceEntry.LxGroup in sourcePriority.chain
     val pageHaze = rememberHazeState()
     val scripts by viewModel.scripts.collectAsState()
     val statuses by viewModel.status.collectAsState()
@@ -136,12 +136,17 @@ fun LxSourcesScreen(scrollBehavior: TopAppBarScrollBehavior, viewModel: LxSource
                         Text("从文件导入")
                     }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    AudioSourceModePreference(audioSourceMode, onAudioSourceModeChange)
+                    SwitchPreference(
+                        title = { Text("启用 LX 自定义音源组") },
+                        description = "在音源链中启用整组脚本，位置与顺序在「音源与平台歌词」中调整",
+                        checked = lxEnabled,
+                        onCheckedChange = { onSourcePriorityChange(sourcePriority.withEnabled(SourceEntry.LxGroup, it)) },
+                    )
                     Text(
-                        if (audioSourceMode == AudioSourceMode.Lx) {
-                            "网易云无法播放或返回试听时自动尝试。排序靠前的音源先启动，优先使用最先通过校验的结果。"
+                        if (lxEnabled) {
+                            "按音源链顺序尝试。组内脚本排序靠前的先启动，优先使用最先通过校验的结果。"
                         } else {
-                            "当前未启用 LX。已导入的脚本会保留，选择 LX 自定义音源后用于播放。"
+                            "当前未启用 LX。已导入的脚本会保留，启用后用于播放。"
                         },
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

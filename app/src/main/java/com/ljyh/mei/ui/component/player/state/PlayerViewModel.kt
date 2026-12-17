@@ -7,8 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ljyh.mei.AppContext
 import com.ljyh.mei.constants.DownloadPathKey
-import com.ljyh.mei.constants.DownloadQualityKey
-import com.ljyh.mei.constants.MusicQuality
+import com.ljyh.mei.download.DownloadManager
 import com.ljyh.mei.constants.UserIdKey
 import com.ljyh.mei.data.model.response.Lyric
 import com.ljyh.mei.data.model.domain.MediaMetadata
@@ -290,71 +289,18 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             val songId = metadata.id.toString()
             val downloadPath = AppContext.instance.dataStore[DownloadPathKey]
-                ?: com.ljyh.mei.download.DownloadManager.getDefaultDownloadPath()
-            if (songId in com.ljyh.mei.download.DownloadManager.existingLocalSongIds(context, listOf(songId))) {
-                com.ljyh.mei.download.DownloadManager.enqueue(
-                    context = context,
-                    songs = listOf(
-                        com.ljyh.mei.download.SongDownloadInfo(
-                            songId = songId,
-                            url = null,
-                            songTitle = metadata.title,
-                            songArtist = metadata.artists.map { it.name },
-                            songAlbum = metadata.album.title,
-                            songCover = metadata.coverUrl,
-                            duration = metadata.duration,
-                        )
-                    ),
-                    playlistName = "单曲下载",
-                    downloadPath = downloadPath,
-                    saveSeparateLyrics = saveSeparateLyrics,
-                )
-                android.widget.Toast.makeText(context, "已添加到歌词修复队列", android.widget.Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-
-            val quality = try {
-                val saved = AppContext.instance.dataStore[DownloadQualityKey]
-                if (saved != null) com.ljyh.mei.constants.DownloadQuality.valueOf(saved).toMusicQuality()
-                else MusicQuality.EXHIGH
-            } catch (_: Exception) {
-                MusicQuality.EXHIGH
-            }
-
-            val result = playlistRepository.getSongUrlV1(
-                ids = listOf(songId),
-                quality = quality
+                ?: DownloadManager.getDefaultDownloadPath()
+            val local = songId in DownloadManager.existingLocalSongIds(context, listOf(songId))
+            DownloadManager.enqueueTracks(
+                context = context,
+                tracks = listOf(metadata),
+                playlistName = "单曲下载",
+                quality = DownloadManager.defaultQuality(context),
+                downloadPath = downloadPath,
+                saveSeparateLyrics = saveSeparateLyrics,
             )
-
-            if (result is Resource.Success) {
-                val songData = result.data.data.firstOrNull()
-                val url = songData?.url
-                if (url != null) {
-                    com.ljyh.mei.download.DownloadManager.enqueue(
-                        context = context,
-                        songs = listOf(
-                            com.ljyh.mei.download.SongDownloadInfo(
-                                songId = songId,
-                                url = url,
-                                songTitle = metadata.title,
-                                songArtist = metadata.artists.map { it.name },
-                                songAlbum = metadata.album.title,
-                                songCover = metadata.coverUrl,
-                                duration = metadata.duration,
-                                fileType = songData.encodeType.orEmpty()
-                            )
-                        ),
-                        playlistName = "单曲下载",
-                        downloadPath = downloadPath,
-                        saveSeparateLyrics = saveSeparateLyrics,
-                    )
-                    android.widget.Toast.makeText(context, "已添加到下载队列", android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    android.widget.Toast.makeText(context, "无法获取歌曲链接", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            } else {
-                android.widget.Toast.makeText(context, "获取链接失败", android.widget.Toast.LENGTH_SHORT).show()
-            }
+            val message = if (local) "已添加到歌词修复队列" else "已添加到下载队列"
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 

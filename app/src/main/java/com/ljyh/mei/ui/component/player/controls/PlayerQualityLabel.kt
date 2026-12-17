@@ -27,15 +27,12 @@ fun PlayerQualityLabel(
     val sources = connection?.service?.mediaUriProvider?.sourceInfo?.collectAsState()?.value
     val mediaId = connection?.mediaMetadata?.collectAsState()?.value?.id
     val source = mediaId?.toString()?.let { sources?.get(it) }
-    val actualQuality = when (source?.quality) {
-        "128k", "standard" -> "标准"
-        "320k", "higher", "exhigh" -> "高品质"
-        "flac", "lossless" -> "无损"
-        "flac24bit", "hires" -> "Hi-Res"
-        null -> null
-        else -> MusicQuality.entries.firstOrNull { it.text == source.quality }?.explanation
+    // The label follows what the decoder produced, never what a source announced.
+    val label = if (source == null) {
+        quality.explanation
+    } else {
+        listOfNotNull(source.tier?.label ?: source.quality, source.name).joinToString(" · ")
     }
-    val label = if (source == null) quality.explanation else listOfNotNull(actualQuality, source.name).joinToString(" · ")
     Text(
         text = label,
         modifier = modifier

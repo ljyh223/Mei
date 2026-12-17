@@ -13,7 +13,12 @@ internal class SourceRecoveryPolicy(private val now: () -> Long = System::curren
         val state = states[mediaId] ?: return Snapshot()
         return Snapshot(state.skipNetease, state.excluded.toSet())
     }
-    @Synchronized fun failed(mediaId: String, identity: String): Boolean {
+    /**
+     * [neteaseTriedFirst] is true when NetEase sits before the failing node in the current chain,
+     * i.e. it was already asked and produced nothing playable. A node ahead of NetEase failing must
+     * not silence the official source on the retry.
+     */
+    @Synchronized fun failed(mediaId: String, identity: String, neteaseTriedFirst: Boolean): Boolean {
         expire()
         if (states.size >= 128 && mediaId !in states) states.keys.firstOrNull()?.let { states.remove(it) }
         val state = states.getOrPut(mediaId) { State(now()) }
@@ -21,7 +26,7 @@ internal class SourceRecoveryPolicy(private val now: () -> Long = System::curren
         if (identity == "netease") {
             if (state.refreshed) state.skipNetease = true else state.refreshed = true
         } else {
-            state.skipNetease = true
+            if (neteaseTriedFirst) state.skipNetease = true
             state.excluded += identity
         }
         return state.attempts <= 6

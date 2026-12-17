@@ -9,7 +9,6 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.paging.filter
 import com.ljyh.mei.AppContext
-import com.ljyh.mei.constants.MusicQuality
 import com.ljyh.mei.constants.UserIdKey
 import com.ljyh.mei.data.model.api.BaseMessageResponse
 import com.ljyh.mei.data.model.api.BaseResponse
@@ -19,7 +18,6 @@ import com.ljyh.mei.data.model.domain.MediaMetadata
 import com.ljyh.mei.data.model.response.MiniPlaylistDetail
 import com.ljyh.mei.data.model.room.Playlist
 import com.ljyh.mei.download.DownloadManager
-import com.ljyh.mei.download.SongDownloadInfo
 import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.data.network.safeApiCall
 import com.ljyh.mei.data.paging.PlaylistTrackPagingSource
@@ -75,23 +73,17 @@ class PlaylistViewModel @Inject constructor(
         tracks: List<MediaMetadata>,
         options: PlaylistDownloadOptions,
     ): Resource<Int> {
-        val context = AppContext.instance
-        val ids = tracks.map { it.id.toString() }
-        val localIds = DownloadManager.existingLocalSongIds(context, ids)
-        val remoteIds = ids.filterNot { it in localIds }
-        val result = if (remoteIds.isNotEmpty()) repository.getSongUrlV1(remoteIds, options.quality.toMusicQuality()) else null
-        val urls = if (result is Resource.Success) result.data.data.associate { it.id.toString() to (it.url to it.encodeType.orEmpty()) } else emptyMap()
-        val songs = tracks.mapNotNull { track ->
-            val id = track.id.toString()
-            val local = id in localIds
-            val (url, type) = if (local) null to "" else urls[id] ?: return@mapNotNull null
-            if (!local && url == null) return@mapNotNull null
-            SongDownloadInfo(id, url, track.title, track.artists.map { it.name }, track.album.title,
-                track.coverUrl, track.duration, type)
-        }
-        if (songs.isEmpty()) return Resource.Error("无法获取歌曲链接，请稍后重试")
-        DownloadManager.enqueue(context, songs, selection.title, selection.playlistId.toString(), options.path, options.separateLyrics)
-        return Resource.Success(songs.size)
+        if (tracks.isEmpty()) return Resource.Error("没有可添加到下载队列的歌曲")
+        DownloadManager.enqueueTracks(
+            context = AppContext.instance,
+            tracks = tracks,
+            playlistName = selection.title,
+            playlistId = selection.playlistId.toString(),
+            quality = options.quality,
+            downloadPath = options.path,
+            saveSeparateLyrics = options.separateLyrics,
+        )
+        return Resource.Success(tracks.size)
     }
 
     private var detailRequestId: String? = null
@@ -409,9 +401,6 @@ class PlaylistViewModel @Inject constructor(
             _deletePlaylist.value = repository.deletePlaylist(id)
         }
     }
-
-    suspend fun resolveSongUrls(ids: List<String>, quality: MusicQuality) =
-        repository.getSongUrlV1(ids, quality)
 
     suspend fun getSongDetails(ids: List<String>): List<MediaMetadata> =
         repository.getSongDetails(ids)

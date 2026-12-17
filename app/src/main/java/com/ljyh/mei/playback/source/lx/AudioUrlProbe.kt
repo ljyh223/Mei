@@ -3,6 +3,13 @@ package com.ljyh.mei.playback.source.lx
 import androidx.media3.common.C
 import androidx.media3.common.DataReader
 import androidx.media3.extractor.*
+import androidx.media3.extractor.flac.FlacExtractor
+import androidx.media3.extractor.mp3.Mp3Extractor
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.ogg.OggExtractor
+import androidx.media3.extractor.ts.AdtsExtractor
+import androidx.media3.extractor.wav.WavExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.OkHttpClient
@@ -19,8 +26,12 @@ class AudioUrlProbe internal constructor(private val diagnostic: (String) -> Uni
     private val client = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(3, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build()
 
-    suspend fun durationMs(url: String): Long? = runInterruptible(Dispatchers.IO) {
-        val reader = RangeReader(url)
+    data class Metadata(val durationMs: Long?, val fileType: String?)
+
+    suspend fun durationMs(url: String): Long? = inspect(url)?.durationMs
+
+    suspend fun inspect(url: String, headers: Map<String, String> = emptyMap()): Metadata? = runInterruptible(Dispatchers.IO) {
+        val reader = RangeReader(url, headers)
         val extractors = DefaultExtractorsFactory().setMp3ExtractorFlags(
             androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING
         ).createExtractors()
@@ -57,14 +68,24 @@ class AudioUrlProbe internal constructor(private val diagnostic: (String) -> Uni
                 }
             }
             diagnostic(if (durationUs > 0 && hasAudio) "DURATION_AVAILABLE" else "DURATION_UNKNOWN")
-            (durationUs.takeIf { it > 0 && hasAudio }?.div(1000))
+            if (!hasAudio) return@runInterruptible null
+            val fileType = when (extractor) {
+                is FlacExtractor -> "flac"
+                is Mp3Extractor -> "mp3"
+                is Mp4Extractor, is FragmentedMp4Extractor -> "m4a"
+                is OggExtractor -> "ogg"
+                is AdtsExtractor -> "aac"
+                is WavExtractor -> "wav"
+                else -> null
+            }
+            Metadata(durationUs.takeIf { it > 0 }?.div(1000), fileType)
         } catch (error: Exception) { diagnostic("PROBE_ERROR_" + error.javaClass.simpleName); null }
         finally { extractors.forEach(Extractor::release) }
     }
 
     private class ProbeReadException : IOException()
 
-    private inner class RangeReader(private val url: String) : DataReader {
+    private inner class RangeReader(private val url: String, private val headers: Map<String, String>) : DataReader {
         var position = 0L
         var length = C.LENGTH_UNSET.toLong()
             private set
@@ -80,8 +101,11 @@ class AudioUrlProbe internal constructor(private val diagnostic: (String) -> Uni
                 if (budget <= 0) throw ProbeReadException()
                 val size = minOf(budget, 128 * 1024)
                 try {
-                    client.newCall(Request.Builder().url(url).header("Range", "bytes=$position-${position + size - 1}")
-                        .header("Accept-Encoding", "identity").build()).execute().use { response ->
+                    val request = Request.Builder().url(url).apply {
+                        headers.forEach { (name, value) -> header(name, value) }
+                    }.header("Range", "bytes=$position-${position + size - 1}")
+                        .header("Accept-Encoding", "identity").build()
+                    client.newCall(request).execute().use { response ->
                         diagnostic("HTTP_" + response.code)
                         diagnostic(if (response.body.contentLength() >= 0) "BODY_LENGTH_KNOWN" else "BODY_LENGTH_UNKNOWN")
                         if (!response.isSuccessful || (position != 0L && response.code != 206)) throw ProbeReadException()

@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.ljyh.mei.constants.MusicQuality
 import com.ljyh.mei.constants.AlbumArtworkMode
 import com.ljyh.mei.constants.DynamicCoverSources
 import com.ljyh.mei.data.repository.DynamicCover
@@ -134,8 +133,5 @@ class AlbumDetailViewModel @Inject constructor(
 
     suspend fun coverColor(url: String): Color? =
         url.takeIf { it.isNotBlank() }?.let { colorRepository.getColorOrExtract(context, it) }
-
-    suspend fun resolveSongUrls(ids: List<String>, quality: MusicQuality) =
-        repository.getSongUrlV1(ids, quality)
 
 }

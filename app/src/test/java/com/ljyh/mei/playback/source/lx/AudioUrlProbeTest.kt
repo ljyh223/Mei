@@ -36,11 +36,12 @@ class AudioUrlProbeTest {
         try {
             val probe = AudioUrlProbe()
             val trial = probe.durationMs("http://127.0.0.1:${server.address.port}/trial")
-            val full = probe.durationMs("http://127.0.0.1:${server.address.port}/full")
+            val full = probe.inspect("http://127.0.0.1:${server.address.port}/full")
             assertEquals(30_000L, trial)
-            assertEquals(31_000L, full)
+            assertEquals(31_000L, full?.durationMs)
+            assertEquals("mp3", full?.fileType)
             assertTrue(PreviewPolicy.isPreview(trial))
-            assertFalse(PreviewPolicy.isPreview(full))
+            assertFalse(PreviewPolicy.isPreview(full?.durationMs))
         } finally { server.stop(0) }
     }
     @Test fun anHttpFailureIsNotRetriedByEveryExtractor() = runBlocking {

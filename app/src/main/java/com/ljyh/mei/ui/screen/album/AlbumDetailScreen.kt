@@ -42,7 +42,6 @@ import com.ljyh.mei.constants.DownloadQualityKey
 import com.ljyh.mei.data.model.domain.MediaMetadata
 import com.ljyh.mei.data.model.domain.toMediaItem
 import com.ljyh.mei.data.network.Resource
-import com.ljyh.mei.download.SongDownloadInfo
 import com.ljyh.mei.playback.queue.ListQueue
 import com.ljyh.mei.ui.component.dialog.DownloadConfirmDialog
 import com.ljyh.mei.ui.local.LocalNavController
@@ -158,43 +157,7 @@ internal fun AlbumDetailScreen(
     // 5. 下载处理逻辑
     fun doDownload(tracks: List<MediaMetadata>, saveSeparateLyrics: Boolean) {
         scope.launch {
-            val songIds = tracks.map { it.id.toString() }
-            val localIds = DownloadManager.existingLocalSongIds(context, songIds)
-            val remoteIds = songIds.filterNot { it in localIds }
-            val result = if (remoteIds.isNotEmpty()) {
-                viewModel.resolveSongUrls(remoteIds, downloadQuality.toMusicQuality())
-            } else null
-            val urlMap = if (result is Resource.Success) {
-                result.data.data.associate { it.id.toString() to (it.url to it.encodeType.orEmpty()) }
-            } else {
-                emptyMap()
-            }
-
-            val downloadInfos = tracks.mapNotNull { track ->
-                val songId = track.id.toString()
-                val (url, encodeType) = if (songId in localIds) {
-                    null to ""
-                } else {
-                    urlMap[songId] ?: return@mapNotNull null
-                }
-                if (url != null || songId in localIds) {
-                    SongDownloadInfo(
-                        songId = songId,
-                        url = url,
-                        songTitle = track.title,
-                        songArtist = track.artists.map { it.name },
-                        songAlbum = track.album.title,
-                        songCover = track.coverUrl,
-                        duration = track.duration,
-                        fileType = encodeType
-                    )
-                } else null
-            }
-
-            if (downloadInfos.isEmpty()) {
-                Toast.makeText(context, "无法获取歌曲链接，请稍后重试", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
+            if (tracks.isEmpty()) return@launch
 
             val detail = albumDetail
             val playlistName = if (detail is Resource.Success) {
@@ -203,15 +166,16 @@ internal fun AlbumDetailScreen(
                 "未分类"
             }
 
-            DownloadManager.enqueue(
+            DownloadManager.enqueueTracks(
                 context = context,
-                songs = downloadInfos,
+                tracks = tracks,
+                quality = downloadQuality,
                 playlistName = playlistName,
                 playlistId = id.toString(),
                 downloadPath = downloadPath,
                 saveSeparateLyrics = saveSeparateLyrics,
             )
-            Toast.makeText(context, "已添加 ${downloadInfos.size} 首到下载队列", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "已添加 ${tracks.size} 首到下载队列", Toast.LENGTH_SHORT).show()
         }
     }
 

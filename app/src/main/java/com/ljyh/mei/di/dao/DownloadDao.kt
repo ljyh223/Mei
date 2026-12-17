@@ -31,6 +31,14 @@ interface DownloadDao {
     @Query("UPDATE download_task SET url = :url, fileName = :fileName, fileType = :fileType WHERE songId = :songId")
     suspend fun updateFileInfo(songId: String, url: String, fileName: String, fileType: String)
 
+    @Query("""
+        UPDATE download_task
+        SET status = 'COMPLETED', progress = 100, fileName = :fileName, fileType = :fileType,
+            quality = :quality, updatedAt = :time
+        WHERE songId = :songId
+    """)
+    suspend fun completeFile(songId: String, fileName: String, fileType: String, quality: String, time: Long)
+
     @Query("UPDATE download_task SET status = :status, updatedAt = :time WHERE songId = :songId")
     suspend fun updateStatus(songId: String, status: DownloadStatus, time: Long = System.currentTimeMillis())
 
